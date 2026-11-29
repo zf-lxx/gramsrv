@@ -56,6 +56,9 @@ func TestLoadDefaultsAdvertiseIPToLoopback(t *testing.T) {
 	if !cfg.StorageLowSpaceGuardEnable || cfg.StorageMinFreeBytes != 1<<30 || cfg.StorageMaxTotalBytes != 0 || cfg.StorageUsageRefreshInterval != time.Minute {
 		t.Fatalf("unexpected storage capacity defaults: enabled=%v min=%d max=%d interval=%v", cfg.StorageLowSpaceGuardEnable, cfg.StorageMinFreeBytes, cfg.StorageMaxTotalBytes, cfg.StorageUsageRefreshInterval)
 	}
+	if cfg.BotAPIMaxUploadBytes != 25<<20 {
+		t.Fatalf("BotAPIMaxUploadBytes = %d, want %d", cfg.BotAPIMaxUploadBytes, 25<<20)
+	}
 	if cfg.MTProtoRPCGlobalMaxTasks != 32768 {
 		t.Fatalf("MTProtoRPCGlobalMaxTasks = %d, want 32768", cfg.MTProtoRPCGlobalMaxTasks)
 	}
@@ -516,6 +519,31 @@ func TestLoadRejectsInvalidStorageCapacityConfig(t *testing.T) {
 			t.Setenv(item.key, item.value)
 			if _, err := Load(); err == nil {
 				t.Fatalf("Load accepted invalid %s=%s", item.key, item.value)
+			}
+		})
+	}
+}
+
+func TestLoadBotAPIMaxUploadBytesOverride(t *testing.T) {
+	disableDefaultConfigFile(t)
+	t.Setenv("TELESRV_BOT_API_MAX_UPLOAD_BYTES", "52428800")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.BotAPIMaxUploadBytes != 52428800 {
+		t.Fatalf("BotAPIMaxUploadBytes = %d, want 52428800", cfg.BotAPIMaxUploadBytes)
+	}
+}
+
+func TestLoadRejectsInvalidBotAPIMaxUploadBytes(t *testing.T) {
+	for _, value := range []string{"0", "-1"} {
+		t.Run(value, func(t *testing.T) {
+			disableDefaultConfigFile(t)
+			t.Setenv("TELESRV_BOT_API_MAX_UPLOAD_BYTES", value)
+			if _, err := Load(); err == nil {
+				t.Fatalf("Load accepted invalid TELESRV_BOT_API_MAX_UPLOAD_BYTES=%s", value)
 			}
 		})
 	}

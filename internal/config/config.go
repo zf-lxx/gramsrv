@@ -102,6 +102,10 @@ type Config struct {
 	// BotAPIPublicURL is the client-reachable Bot API base URL that BotFather
 	// shows next to a token; empty shows none.
 	BotAPIPublicURL string
+	// BotAPIMaxUploadBytes is the HTTP Bot API per-file upload limit in bytes.
+	// The HTTP request body is allowed this many bytes plus 1 MiB of form overhead.
+	// The current implementation buffers the whole upload in memory.
+	BotAPIMaxUploadBytes int64
 	// GramsrvBotChatIDs is the exact private-chat allowlist for the built-in
 	// @gramsrv operator bot. Values are numeric user/chat IDs, never usernames.
 	GramsrvBotChatIDs         []int64
@@ -1055,6 +1059,7 @@ func Load() (Config, error) {
 		BotAPIAddr:                            envAllowEmptyOr("TELESRV_BOT_API_ADDR", ""),
 		BotAPIWebhookAllowPrivateNetworks:     envBoolOr("TELESRV_BOT_API_WEBHOOK_ALLOW_PRIVATE_NETWORKS", false),
 		BotAPIPublicURL:                       strings.TrimSpace(envOr("TELESRV_BOT_API_PUBLIC_URL", "")),
+		BotAPIMaxUploadBytes:                  envInt64Or("TELESRV_BOT_API_MAX_UPLOAD_BYTES", 25<<20),
 		GramsrvBotChatIDs:                     gramsrvBotChatIDs,
 		StarGiftCrossCraftUserIDs:             crossCraftUserIDs,
 		AdminAPIAddr:                          envAllowEmptyOr("TELESRV_ADMIN_API_ADDR", ""),
@@ -1473,6 +1478,9 @@ func Load() (Config, error) {
 	}
 	if err := validateBlobStorageConfig(cfg); err != nil {
 		return Config{}, err
+	}
+	if cfg.BotAPIMaxUploadBytes <= 0 {
+		return Config{}, fmt.Errorf("TELESRV_BOT_API_MAX_UPLOAD_BYTES must be positive")
 	}
 	if cfg.DC <= 0 || int64(cfg.DC) > int64(1<<31-1) {
 		return Config{}, fmt.Errorf("TELESRV_DC must be a positive TL int32")

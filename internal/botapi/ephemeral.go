@@ -90,7 +90,7 @@ func (h *handler) writeEphemeralMessage(w http.ResponseWriter, r *http.Request, 
 }
 
 func (h *handler) sendEphemeralContact(w http.ResponseWriter, r *http.Request, botID int64) {
-	values, err := requestValues(r)
+	values, err := h.requestValues(r)
 	if err != nil {
 		writeAPIError(w, http.StatusBadRequest, "BAD_REQUEST")
 		return
@@ -133,7 +133,7 @@ func (h *handler) sendEphemeralContact(w http.ResponseWriter, r *http.Request, b
 }
 
 func (h *handler) sendEphemeralLocation(w http.ResponseWriter, r *http.Request, botID int64, venue bool) {
-	values, err := requestValues(r)
+	values, err := h.requestValues(r)
 	if err != nil {
 		writeAPIError(w, http.StatusBadRequest, "BAD_REQUEST")
 		return
@@ -194,7 +194,7 @@ func (h *handler) sendEphemeralLocation(w http.ResponseWriter, r *http.Request, 
 }
 
 func (h *handler) editEphemeralMessage(w http.ResponseWriter, r *http.Request, botID int64, mode string) {
-	values, err := requestValues(r)
+	values, err := h.requestValues(r)
 	if err != nil {
 		writeAPIError(w, http.StatusBadRequest, "BAD_REQUEST")
 		return
@@ -304,7 +304,7 @@ func parseEphemeralEditMedia(raw string, input *domain.BotAPIEphemeralEditInput)
 }
 
 func (h *handler) deleteEphemeralMessage(w http.ResponseWriter, r *http.Request, botID int64) {
-	values, err := requestValues(r)
+	values, err := h.requestValues(r)
 	if err != nil {
 		writeAPIError(w, http.StatusBadRequest, "BAD_REQUEST")
 		return

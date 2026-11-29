@@ -1253,7 +1253,98 @@ func TestSendDocumentMultipartParsesFileAndCaption(t *testing.T) {
 	}
 }
 
+func TestHandlerDefaultUploadLimitIs25MiB(t *testing.T) {
+	h := &handler{}
+	if got := h.uploadLimit(); got != 25<<20 {
+		t.Fatalf("default upload limit = %d, want %d", got, 25<<20)
+	}
+	if got := h.requestLimit(); got != (25<<20)+maxBotAPIRequestOverheadBytes {
+		t.Fatalf("default request limit = %d, want %d", got, (25<<20)+maxBotAPIRequestOverheadBytes)
+	}
+}
+
+func TestSendDocumentHonorsConfiguredUploadLimit(t *testing.T) {
+	payload := bytes.Repeat([]byte("a"), 64)
+	gateway, rec := postSendDocument(t, 64, payload)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body = %s", rec.Code, rec.Body.String())
+	}
+	if !gateway.sendMediaCalled || !bytes.Equal(gateway.sendMediaBytes, payload) {
+		t.Fatalf("send media call = %#v", gateway)
+	}
+}
+
+func TestSendDocumentRejectsUploadOverConfiguredLimit(t *testing.T) {
+	gateway, rec := postSendDocument(t, 64, bytes.Repeat([]byte("a"), 65))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d body = %s", rec.Code, rec.Body.String())
+	}
+	if gateway.sendMediaCalled {
+		t.Fatal("over-limit upload was accepted")
+	}
+	var resp struct {
+		OK          bool   `json:"ok"`
+		Description string `json:"description"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if resp.OK || resp.Description != "FILE_TOO_BIG" {
+		t.Fatalf("response = %s", rec.Body.String())
+	}
+}
+
+func postSendDocument(t *testing.T, maxUploadBytes int64, payload []byte) (*fakeBotAPIGateway, *httptest.ResponseRecorder) {
+	t.Helper()
+	bots := &fakeBotAPIBots{profile: domain.BotProfile{BotUserID: 1001, TokenSecret: "secret"}}
+	gateway := &fakeBotAPIGateway{
+		self: domain.User{ID: 1001, FirstName: "Echo", Username: "echo_bot", Bot: true},
+		sendMediaMessage: domain.Message{
+			ID:          11,
+			OwnerUserID: 1001,
+			Peer:        domain.Peer{Type: domain.PeerTypeUser, ID: 2001},
+			From:        domain.Peer{Type: domain.PeerTypeUser, ID: 1001},
+			Date:        1700000006,
+			Out:         true,
+			Media: &domain.MessageMedia{
+				Kind: domain.MessageMediaKindDocument,
+				Document: &domain.Document{
+					ID:       42,
+					MimeType: "text/plain",
+					Size:     int64(len(payload)),
+					Attributes: []domain.DocumentAttribute{{
+						Kind:     domain.DocAttrFilename,
+						FileName: "note.txt",
+					}},
+				},
+			},
+		},
+	}
+	h := (&handler{bots: bots, gateway: gateway, maxUploadBytes: maxUploadBytes}).routes()
+
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	_ = writer.WriteField("chat_id", "2001")
+	part, err := writer.CreateFormFile("document", "note.txt")
+	if err != nil {
+		t.Fatalf("create form file: %v", err)
+	}
+	if _, err := part.Write(payload); err != nil {
+		t.Fatalf("write file: %v", err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatalf("close multipart: %v", err)
+	}
+	token := domain.FormatBotToken(bots.profile.BotUserID, bots.profile.TokenSecret)
+	req := httptest.NewRequest(http.MethodPost, "/bot"+token+"/sendDocument", &body)
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return gateway, rec
+}
+
 func TestEditDeleteCallbackAndFileEndpoints(t *testing.T) {
+
 	bots := &fakeBotAPIBots{profile: domain.BotProfile{BotUserID: 1001, TokenSecret: "secret"}}
 	locationKey := "doc:42"
 	fileID := encodeBotAPIFileID(locationKey)

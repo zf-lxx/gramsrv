@@ -15,7 +15,7 @@ func (h *handler) sendChatAction(w http.ResponseWriter, r *http.Request, botID i
 		writeAPIError(w, http.StatusNotImplemented, "METHOD_NOT_FOUND")
 		return
 	}
-	values, err := requestValues(r)
+	values, err := h.requestValues(r)
 	if err != nil {
 		writeAPIError(w, http.StatusBadRequest, "BAD_REQUEST")
 		return
@@ -56,7 +56,7 @@ func (h *handler) editMessageCaption(w http.ResponseWriter, r *http.Request, bot
 		writeAPIError(w, http.StatusNotImplemented, "METHOD_NOT_FOUND")
 		return
 	}
-	values, err := requestValues(r)
+	values, err := h.requestValues(r)
 	if err != nil {
 		writeAPIError(w, http.StatusBadRequest, "BAD_REQUEST")
 		return
@@ -92,7 +92,7 @@ func (h *handler) editMessageReplyMarkup(w http.ResponseWriter, r *http.Request,
 		writeAPIError(w, http.StatusNotImplemented, "METHOD_NOT_FOUND")
 		return
 	}
-	values, err := requestValues(r)
+	values, err := h.requestValues(r)
 	if err != nil {
 		writeAPIError(w, http.StatusBadRequest, "BAD_REQUEST")
 		return

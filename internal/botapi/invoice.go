@@ -19,7 +19,7 @@ func (h *handler) sendInvoice(w http.ResponseWriter, r *http.Request, botID int6
 		writeAPIError(w, http.StatusNotImplemented, "METHOD_NOT_FOUND")
 		return
 	}
-	values, err := requestValues(r)
+	values, err := h.requestValues(r)
 	if err != nil {
 		writeAPIError(w, http.StatusBadRequest, "BAD_REQUEST")
 		return
@@ -69,7 +69,7 @@ func (h *handler) refundStarPayment(w http.ResponseWriter, r *http.Request, botI
 		writeAPIError(w, http.StatusNotImplemented, "METHOD_NOT_FOUND")
 		return
 	}
-	values, err := requestValues(r)
+	values, err := h.requestValues(r)
 	if err != nil {
 		writeAPIError(w, http.StatusBadRequest, "BAD_REQUEST")
 		return

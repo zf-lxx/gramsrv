@@ -38,7 +38,7 @@ Chinese usage guide for this deployment: [bot-api.zh-CN.md](./bot-api.zh-CN.md).
 | File download | `http(s)://<host>/file/bot<TOKEN>/<file_path>` |
 | Listener setting | `TELESRV_BOT_API_ADDR`; an empty value disables the gateway |
 | Public address shown by BotFather | `TELESRV_BOT_API_PUBLIC_URL`; empty shows none |
-| Request body limit | 25 MiB upload + 1 MiB overhead (`FILE_TOO_BIG`) |
+| Request body limit | `TELESRV_BOT_API_MAX_UPLOAD_BYTES` (default 25 MiB) plus 1 MiB of form overhead (`FILE_TOO_BIG`). The current implementation buffers the whole upload in memory, so very large values can use a lot of RAM. |
 | Accepted content types | `application/json`, `multipart/form-data`, `application/x-www-form-urlencoded` |
 
 `<METHOD>` is matched case-insensitively. Both `GET` and `POST` reach the
@@ -649,7 +649,7 @@ units, unknown types are `ENTITY_TYPE_UNSUPPORTED`.
 | Inline result id | 64 bytes |
 | Callback data | 64 bytes |
 | Commands per `setMyCommands` | 100 |
-| Upload size | 25 MiB per file |
+| Upload size | `TELESRV_BOT_API_MAX_UPLOAD_BYTES` per file (default 25 MiB). Uploads are buffered in memory. |
 | `allowed_updates` entries | 100 |
 | `getUpdates` `limit` | default and maximum 100 |
 | `getUpdates` `timeout` | clamped to 0..50 seconds |

@@ -37,7 +37,7 @@
 | Скачивание файлов | `http(s)://<host>/file/bot<TOKEN>/<file_path>` |
 | Настройка слушателя | `TELESRV_BOT_API_ADDR`; пустое значение отключает шлюз |
 | Публичный адрес, который показывает BotFather | `TELESRV_BOT_API_PUBLIC_URL`; пустое значение — не показывать |
-| Лимит тела запроса | 25 MiB файла + 1 MiB служебных данных (`FILE_TOO_BIG`) |
+| Лимит тела запроса | `TELESRV_BOT_API_MAX_UPLOAD_BYTES` (по умолчанию 25 MiB) плюс 1 MiB служебных данных формы (`FILE_TOO_BIG`). Текущая реализация буферизует весь файл в памяти, поэтому очень большие значения могут занимать много RAM. |
 | Content-Type | `application/json`, `multipart/form-data`, `application/x-www-form-urlencoded` |
 
 `<METHOD>` сопоставляется без учёта регистра. Диспетчер доступен и по `GET`, и
@@ -646,7 +646,7 @@ Message entities (для `entities` / `caption_entities`, а также entity
 | Id inline-результата | 64 байта |
 | Callback data | 64 байта |
 | Команд в `setMyCommands` | 100 |
-| Размер загрузки | 25 MiB на файл |
+| Размер загрузки | `TELESRV_BOT_API_MAX_UPLOAD_BYTES` на файл (по умолчанию 25 MiB). Загрузка буферизуется в памяти. |
 | Записей в `allowed_updates` | 100 |
 | `limit` в `getUpdates` | по умолчанию и максимум 100 |
 | `timeout` в `getUpdates` | ограничивается диапазоном 0..50 секунд |

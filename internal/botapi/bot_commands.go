@@ -29,7 +29,7 @@ func validateDefaultBotCommandScope(values map[string]string) error {
 }
 
 func (h *handler) setMyCommands(w http.ResponseWriter, r *http.Request, botID int64) {
-	values, err := requestValues(r)
+	values, err := h.requestValues(r)
 	if err != nil || h.bots == nil {
 		writeAPIError(w, http.StatusBadRequest, "BAD_REQUEST")
 		return
@@ -61,7 +61,7 @@ func (h *handler) setMyCommands(w http.ResponseWriter, r *http.Request, botID in
 }
 
 func (h *handler) deleteMyCommands(w http.ResponseWriter, r *http.Request, botID int64) {
-	values, err := requestValues(r)
+	values, err := h.requestValues(r)
 	if err != nil || h.bots == nil {
 		writeAPIError(w, http.StatusBadRequest, "BAD_REQUEST")
 		return
@@ -78,7 +78,7 @@ func (h *handler) deleteMyCommands(w http.ResponseWriter, r *http.Request, botID
 }
 
 func (h *handler) getMyCommands(w http.ResponseWriter, r *http.Request, botID int64) {
-	values, err := requestValues(r)
+	values, err := h.requestValues(r)
 	if err != nil || h.bots == nil {
 		writeAPIError(w, http.StatusBadRequest, "BAD_REQUEST")
 		return

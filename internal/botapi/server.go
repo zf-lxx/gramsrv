@@ -153,6 +153,16 @@ func WithPrivateWebhookNetworks(allow bool) Option {
 	return func(h *handler) { h.webhookClient = webhookHTTPClient(allow) }
 }
 
+// WithMaxUploadBytes sets the per-file HTTP Bot API upload limit in bytes.
+// Values <= 0 leave the 25 MiB default in place.
+func WithMaxUploadBytes(n int64) Option {
+	return func(h *handler) {
+		if n > 0 {
+			h.maxUploadBytes = n
+		}
+	}
+}
+
 func Start(ctx context.Context, addr string, bots BotsService, users UsersService, webapps WebAppService, invoices InvoiceService, gateway GatewayService, logger *zap.Logger, options ...Option) (*http.Server, error) {
 	if strings.TrimSpace(addr) == "" {
 		return nil, nil
@@ -160,7 +170,7 @@ func Start(ctx context.Context, addr string, bots BotsService, users UsersServic
 	if logger == nil {
 		logger = zap.NewNop()
 	}
-	handler := &handler{bots: bots, users: users, webapps: webapps, invoices: invoices, gateway: gateway, logger: logger, webhookClient: newWebhookHTTPClient()}
+	handler := &handler{bots: bots, users: users, webapps: webapps, invoices: invoices, gateway: gateway, logger: logger, maxUploadBytes: defaultBotAPIMaxUploadBytes, webhookClient: newWebhookHTTPClient()}
 	for _, option := range options {
 		option(handler)
 	}
@@ -194,14 +204,15 @@ func Start(ctx context.Context, addr string, bots BotsService, users UsersServic
 }
 
 type handler struct {
-	invoices      InvoiceService
-	bots          BotsService
-	users         UsersService
-	webapps       WebAppService
-	gateway       GatewayService
-	logger        *zap.Logger
-	polls         botAPIPollRegistry
-	webhookClient *http.Client
+	invoices       InvoiceService
+	bots           BotsService
+	users          UsersService
+	webapps        WebAppService
+	gateway        GatewayService
+	logger         *zap.Logger
+	polls          botAPIPollRegistry
+	maxUploadBytes int64
+	webhookClient  *http.Client
 }
 
 type botAPIPollRegistry struct {
@@ -229,13 +240,24 @@ func (p *botAPIPollRegistry) release(botID int64) {
 }
 
 const (
-	maxBotAPIUploadBytes = 25 << 20
+	// defaultBotAPIMaxUploadBytes is the default HTTP Bot API per-file upload limit (25 MiB).
+	defaultBotAPIMaxUploadBytes = 25 << 20
 	// maxBotAPIMediaGroupItems matches the official Bot API album limit.
 	maxBotAPIMediaGroupItems      = 10
 	maxBotAPIRequestOverheadBytes = 1 << 20
-	maxBotAPIRequestBytes         = maxBotAPIUploadBytes + maxBotAPIRequestOverheadBytes
 	botAPILongPollFallback        = 5 * time.Second
 )
+
+func (h *handler) uploadLimit() int64 {
+	if h != nil && h.maxUploadBytes > 0 {
+		return h.maxUploadBytes
+	}
+	return defaultBotAPIMaxUploadBytes
+}
+
+func (h *handler) requestLimit() int64 {
+	return h.uploadLimit() + maxBotAPIRequestOverheadBytes
+}
 
 type uploadedFile struct {
 	Name     string
@@ -250,7 +272,7 @@ func (h *handler) routes() http.Handler {
 }
 
 func (h *handler) handle(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, maxBotAPIRequestBytes)
+	r.Body = http.MaxBytesReader(w, r.Body, h.requestLimit())
 	if strings.HasPrefix(r.URL.Path, "/file/bot") {
 		h.downloadFile(w, r)
 		return
@@ -375,7 +397,7 @@ func (h *handler) giftPremiumSubscription(w http.ResponseWriter, r *http.Request
 		writeAPIError(w, http.StatusNotImplemented, "METHOD_NOT_FOUND")
 		return
 	}
-	values, err := requestValues(r)
+	values, err := h.requestValues(r)
 	if err != nil {
 		writeAPIError(w, http.StatusBadRequest, "BAD_REQUEST")
 		return
@@ -454,7 +476,7 @@ func (h *handler) sendGift(w http.ResponseWriter, r *http.Request, botID int64) 
 		writeAPIError(w, http.StatusNotImplemented, "METHOD_NOT_FOUND")
 		return
 	}
-	values, err := requestValues(r)
+	values, err := h.requestValues(r)
 	if err != nil {
 		writeAPIError(w, http.StatusBadRequest, "BAD_REQUEST")
 		return
@@ -615,7 +637,7 @@ func (h *handler) getUpdates(w http.ResponseWriter, r *http.Request, botID int64
 		writeAPIError(w, http.StatusNotImplemented, "METHOD_NOT_FOUND")
 		return
 	}
-	values, err := requestValues(r)
+	values, err := h.requestValues(r)
 	if err != nil {
 		writeAPIError(w, http.StatusBadRequest, "BAD_REQUEST")
 		return
@@ -768,7 +790,7 @@ func acquireWebhookLeaseWaiting(ctx context.Context, control GatewayWebhookContr
 }
 
 func (h *handler) deleteWebhook(w http.ResponseWriter, r *http.Request, botID int64) {
-	values, err := requestValues(r)
+	values, err := h.requestValues(r)
 	if err != nil {
 		writeAPIError(w, http.StatusBadRequest, "BAD_REQUEST")
 		return
@@ -869,7 +891,7 @@ func (h *handler) sendMessage(w http.ResponseWriter, r *http.Request, botID int6
 		writeAPIError(w, http.StatusNotImplemented, "METHOD_NOT_FOUND")
 		return
 	}
-	values, err := requestValues(r)
+	values, err := h.requestValues(r)
 	if err != nil {
 		writeAPIError(w, http.StatusBadRequest, "BAD_REQUEST")
 		return
@@ -937,7 +959,7 @@ func (h *handler) sendRichMessage(w http.ResponseWriter, r *http.Request, botID 
 		writeAPIError(w, http.StatusNotImplemented, "METHOD_NOT_FOUND")
 		return
 	}
-	values, err := requestValues(r)
+	values, err := h.requestValues(r)
 	if err != nil {
 		writeAPIError(w, http.StatusBadRequest, "BAD_REQUEST")
 		return
@@ -1003,7 +1025,7 @@ func (h *handler) sendMediaGroup(w http.ResponseWriter, r *http.Request, botID i
 		writeAPIError(w, http.StatusNotImplemented, "METHOD_NOT_FOUND")
 		return
 	}
-	values, files, err := requestValuesWithFiles(r)
+	values, files, err := h.requestValuesWithFiles(r)
 	if err != nil {
 		writeAPIError(w, http.StatusBadRequest, apiErrorDescription(err))
 		return
@@ -1081,7 +1103,7 @@ func (h *handler) sendMedia(w http.ResponseWriter, r *http.Request, botID int64,
 		writeAPIError(w, http.StatusNotImplemented, "METHOD_NOT_FOUND")
 		return
 	}
-	values, files, err := requestValuesWithFiles(r)
+	values, files, err := h.requestValuesWithFiles(r)
 	if err != nil {
 		writeAPIError(w, http.StatusBadRequest, apiErrorDescription(err))
 		return
@@ -1170,7 +1192,7 @@ func (h *handler) editMessageText(w http.ResponseWriter, r *http.Request, botID 
 		writeAPIError(w, http.StatusNotImplemented, "METHOD_NOT_FOUND")
 		return
 	}
-	values, err := requestValues(r)
+	values, err := h.requestValues(r)
 	if err != nil {
 		writeAPIError(w, http.StatusBadRequest, "BAD_REQUEST")
 		return
@@ -1267,7 +1289,7 @@ func (h *handler) deleteMessage(w http.ResponseWriter, r *http.Request, botID in
 		writeAPIError(w, http.StatusNotImplemented, "METHOD_NOT_FOUND")
 		return
 	}
-	values, err := requestValues(r)
+	values, err := h.requestValues(r)
 	if err != nil {
 		writeAPIError(w, http.StatusBadRequest, "BAD_REQUEST")
 		return
@@ -1297,7 +1319,7 @@ func (h *handler) answerPreCheckoutQuery(w http.ResponseWriter, r *http.Request,
 		writeAPIError(w, http.StatusNotImplemented, "METHOD_NOT_FOUND")
 		return
 	}
-	values, err := requestValues(r)
+	values, err := h.requestValues(r)
 	if err != nil {
 		writeAPIError(w, http.StatusBadRequest, "BAD_REQUEST")
 		return
@@ -1321,7 +1343,7 @@ func (h *handler) answerCallbackQuery(w http.ResponseWriter, r *http.Request, bo
 		writeAPIError(w, http.StatusNotImplemented, "METHOD_NOT_FOUND")
 		return
 	}
-	values, err := requestValues(r)
+	values, err := h.requestValues(r)
 	if err != nil {
 		writeAPIError(w, http.StatusBadRequest, "BAD_REQUEST")
 		return
@@ -1344,7 +1366,7 @@ func (h *handler) getFile(w http.ResponseWriter, r *http.Request, botID int64) {
 		writeAPIError(w, http.StatusNotImplemented, "METHOD_NOT_FOUND")
 		return
 	}
-	values, err := requestValues(r)
+	values, err := h.requestValues(r)
 	if err != nil {
 		writeAPIError(w, http.StatusBadRequest, "BAD_REQUEST")
 		return
@@ -1425,7 +1447,7 @@ func (h *handler) downloadFile(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) setWebhook(w http.ResponseWriter, r *http.Request, botID int64) {
-	values, files, err := requestValuesWithFiles(r)
+	values, files, err := h.requestValuesWithFiles(r)
 	if err != nil {
 		writeAPIError(w, http.StatusBadRequest, "BAD_REQUEST")
 		return
@@ -1583,7 +1605,7 @@ func (h *handler) setChatMenuButton(w http.ResponseWriter, r *http.Request, botI
 		writeAPIError(w, http.StatusInternalServerError, "INTERNAL_SERVER_ERROR")
 		return
 	}
-	values, err := requestValues(r)
+	values, err := h.requestValues(r)
 	if err != nil {
 		writeAPIError(w, http.StatusBadRequest, "BAD_REQUEST")
 		return
@@ -1618,7 +1640,7 @@ func (h *handler) setUserEmojiStatus(w http.ResponseWriter, r *http.Request, bot
 		writeAPIError(w, http.StatusNotImplemented, "BLOCKED_USER_EMOJI_STATUS_SERVICE_MISSING")
 		return
 	}
-	values, err := requestValues(r)
+	values, err := h.requestValues(r)
 	if err != nil {
 		writeAPIError(w, http.StatusBadRequest, "BAD_REQUEST")
 		return
@@ -1670,7 +1692,7 @@ func (h *handler) answerWebAppQuery(w http.ResponseWriter, r *http.Request, botI
 		writeAPIError(w, http.StatusNotImplemented, "BLOCKED_WEBAPP_QUERY_SERVICE_MISSING")
 		return
 	}
-	values, err := requestValues(r)
+	values, err := h.requestValues(r)
 	if err != nil {
 		writeAPIError(w, http.StatusBadRequest, "BAD_REQUEST")
 		return
@@ -1702,7 +1724,7 @@ func (h *handler) savePreparedInlineMessage(w http.ResponseWriter, r *http.Reque
 		writeAPIError(w, http.StatusNotImplemented, "BLOCKED_PREPARED_INLINE_SERVICE_MISSING")
 		return
 	}
-	values, err := requestValues(r)
+	values, err := h.requestValues(r)
 	if err != nil {
 		writeAPIError(w, http.StatusBadRequest, "BAD_REQUEST")
 		return
@@ -1726,12 +1748,12 @@ func (h *handler) savePreparedInlineMessage(w http.ResponseWriter, r *http.Reque
 	writeAPIOK(w, map[string]any{"id": id, "expiration_date": expireDate})
 }
 
-func requestValues(r *http.Request) (map[string]string, error) {
-	values, _, err := requestValuesWithFiles(r)
+func (h *handler) requestValues(r *http.Request) (map[string]string, error) {
+	values, _, err := h.requestValuesWithFiles(r)
 	return values, err
 }
 
-func requestValuesWithFiles(r *http.Request) (map[string]string, map[string]uploadedFile, error) {
+func (h *handler) requestValuesWithFiles(r *http.Request) (map[string]string, map[string]uploadedFile, error) {
 	out := map[string]string{}
 	if strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
 		var body map[string]any
@@ -1756,7 +1778,7 @@ func requestValuesWithFiles(r *http.Request) (map[string]string, map[string]uplo
 		return out, nil, nil
 	}
 	if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/form-data") {
-		if err := r.ParseMultipartForm(maxBotAPIUploadBytes); err != nil {
+		if err := r.ParseMultipartForm(h.uploadLimit()); err != nil {
 			if strings.Contains(strings.ToLower(err.Error()), "request body too large") {
 				return nil, nil, errors.New("FILE_TOO_BIG")
 			}
@@ -1777,7 +1799,7 @@ func requestValuesWithFiles(r *http.Request) (map[string]string, map[string]uplo
 			if err != nil {
 				return nil, nil, errors.New("FILE_ID_INVALID")
 			}
-			data, readErr := io.ReadAll(io.LimitReader(file, maxBotAPIUploadBytes+1))
+			data, readErr := io.ReadAll(io.LimitReader(file, h.uploadLimit()+1))
 			closeErr := file.Close()
 			if readErr != nil {
 				return nil, nil, errors.New("FILE_ID_INVALID")
@@ -1785,7 +1807,7 @@ func requestValuesWithFiles(r *http.Request) (map[string]string, map[string]uplo
 			if closeErr != nil {
 				return nil, nil, errors.New("FILE_ID_INVALID")
 			}
-			if len(data) > maxBotAPIUploadBytes {
+			if int64(len(data)) > h.uploadLimit() {
 				return nil, nil, errors.New("FILE_TOO_BIG")
 			}
 			files[field] = uploadedFile{
