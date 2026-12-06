@@ -1685,10 +1685,16 @@ func run(logger *zap.Logger) error {
 	communitiesService := communitiesapp.NewService(communityStore)
 	ephemeralService := ephemeralapp.NewService(ephemeralStore, channelsService, usersService, botsService)
 	welcomeMessageService := welcomemessagesapp.NewService(welcomeMessageStore, channelsService)
-	transcriptionService := transcriptionapp.NewService(
+	transcriptionService := transcriptionapp.NewBackendService(
 		messageTranscriptionStore,
 		filesService,
-		cfg.ASRURL,
+		transcriptionapp.Backend{
+			Kind:    cfg.ASRNormalizedKind(),
+			URL:     cfg.ASRURL,
+			BaseURL: cfg.ASRBaseURL,
+			APIKey:  cfg.ASRAPIKey,
+			Model:   cfg.ASRModel,
+		},
 		cfg.ASRTimeout,
 		logger.Named("transcription"),
 	)

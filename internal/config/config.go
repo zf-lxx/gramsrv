@@ -302,9 +302,19 @@ type Config struct {
 	OTPWebhookURL     string
 	OTPWebhookSecret  string
 	OTPWebhookTimeout time.Duration
-	// ASRURL/ASRTimeout point at the local ASR HTTP backend (whisper-server's /inference).
-	// If URL is empty speech-to-text is unavailable and messages.transcribeAudio returns TRANSCRIPTION_FAILED explicitly.
+	// ASR* configure speech-to-text. ASRKind selects the wire protocol:
+	// ASRKindLocal posts the voice document to {ASRURL}/inference (whisper-server,
+	// gramsrv-asr), ASRKindOpenAI posts it to {ASRBaseURL}/audio/transcriptions with
+	// ASRModel and a "Bearer ASRAPIKey" header (Groq, a self-hosted new-api gateway,
+	// ...). An empty ASRKind selects the OpenAI compatible backend when ASRBaseURL or
+	// ASRAPIKey is set, otherwise the local one. With no backend configured
+	// speech-to-text is unavailable and messages.transcribeAudio returns
+	// TRANSCRIPTION_FAILED explicitly.
+	ASRKind    string
 	ASRURL     string
+	ASRBaseURL string
+	ASRAPIKey  string
+	ASRModel   string
 	ASRTimeout time.Duration
 	// SMTP* is the outbound email config used when email provider=smtp.
 	SMTPHost     string
@@ -1126,7 +1136,11 @@ func Load() (Config, error) {
 		OTPWebhookURL:                     envOr("TELESRV_OTP_WEBHOOK_URL", ""),
 		OTPWebhookSecret:                  envOr("TELESRV_OTP_WEBHOOK_SECRET", ""),
 		OTPWebhookTimeout:                 envDurationOr("TELESRV_OTP_WEBHOOK_TIMEOUT", 5*time.Second),
+		ASRKind:                           strings.ToLower(strings.TrimSpace(envOr("TELESRV_ASR_KIND", ""))),
 		ASRURL:                            strings.TrimSpace(envOr("TELESRV_ASR_URL", "")),
+		ASRBaseURL:                        strings.TrimSpace(envOr("TELESRV_ASR_BASE_URL", "")),
+		ASRAPIKey:                         strings.TrimSpace(envOr("TELESRV_ASR_API_KEY", "")),
+		ASRModel:                          strings.TrimSpace(envOr("TELESRV_ASR_MODEL", "")),
 		ASRTimeout:                        envDurationOr("TELESRV_ASR_TIMEOUT", 120*time.Second),
 		SMTPHost:                          envOr("TELESRV_SMTP_HOST", ""),
 		SMTPPort:                          envIntOr("TELESRV_SMTP_PORT", 587),
@@ -2153,16 +2167,72 @@ func validateRPCExecutionConfig(cfg Config) error {
 	return nil
 }
 
+// ASR backend kinds; ASRKindNone means no backend is configured.
+const (
+	ASRKindNone   = ""
+	ASRKindLocal  = "local"
+	ASRKindOpenAI = "openai"
+)
+
+// ASRNormalizedKind resolves the effective ASR backend kind. An explicit
+// TELESRV_ASR_KIND wins (aliases collapse to ASRKindLocal/ASRKindOpenAI); an empty
+// kind selects ASRKindOpenAI when TELESRV_ASR_BASE_URL or TELESRV_ASR_API_KEY is
+// set, ASRKindLocal when only TELESRV_ASR_URL is set, and ASRKindNone when neither
+// is set. Unknown values are returned as-is so validateASRConfig rejects them
+// instead of silently picking a protocol.
+func (c Config) ASRNormalizedKind() string {
+	switch kind := strings.ToLower(strings.TrimSpace(c.ASRKind)); kind {
+	case "", "auto":
+		if strings.TrimSpace(c.ASRBaseURL) != "" || strings.TrimSpace(c.ASRAPIKey) != "" {
+			return ASRKindOpenAI
+		}
+		if strings.TrimSpace(c.ASRURL) != "" {
+			return ASRKindLocal
+		}
+		return ASRKindNone
+	case ASRKindLocal, "whisper", "whisper-server", "whisper_server", "faster-whisper", "faster_whisper":
+		return ASRKindLocal
+	case ASRKindOpenAI, "openai-compatible", "openai_compatible", "compat", "groq", "remote", "gateway":
+		return ASRKindOpenAI
+	default:
+		return kind
+	}
+}
+
+func validASREndpoint(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && u.Host != "" && u.User == nil && (u.Scheme == "http" || u.Scheme == "https")
+}
+
 func validateASRConfig(cfg Config) error {
-	if cfg.ASRURL == "" {
+	kind := cfg.ASRNormalizedKind()
+	if kind == ASRKindNone {
 		return nil
+	}
+	if kind != ASRKindLocal && kind != ASRKindOpenAI {
+		return fmt.Errorf("TELESRV_ASR_KIND must be %q or %q", ASRKindLocal, ASRKindOpenAI)
 	}
 	if cfg.ASRTimeout <= 0 {
 		return fmt.Errorf("TELESRV_ASR_TIMEOUT must be positive")
 	}
-	u, err := url.Parse(cfg.ASRURL)
-	if err != nil || u.Host == "" || u.User != nil || (u.Scheme != "http" && u.Scheme != "https") {
+	if cfg.ASRURL != "" && !validASREndpoint(cfg.ASRURL) {
 		return fmt.Errorf("TELESRV_ASR_URL must be an absolute http(s) URL without userinfo")
+	}
+	if cfg.ASRBaseURL != "" && !validASREndpoint(cfg.ASRBaseURL) {
+		return fmt.Errorf("TELESRV_ASR_BASE_URL must be an absolute http(s) URL without userinfo")
+	}
+	switch kind {
+	case ASRKindLocal:
+		if cfg.ASRURL == "" {
+			return fmt.Errorf("TELESRV_ASR_KIND=%s requires TELESRV_ASR_URL", ASRKindLocal)
+		}
+	case ASRKindOpenAI:
+		if cfg.ASRBaseURL == "" {
+			return fmt.Errorf("TELESRV_ASR_KIND=%s requires TELESRV_ASR_BASE_URL", ASRKindOpenAI)
+		}
+		if cfg.ASRModel == "" {
+			return fmt.Errorf("TELESRV_ASR_KIND=%s requires TELESRV_ASR_MODEL (for example whisper-large-v3-turbo)", ASRKindOpenAI)
+		}
 	}
 	return nil
 }

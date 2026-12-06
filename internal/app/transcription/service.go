@@ -29,7 +29,8 @@ const (
 )
 
 var (
-	// ErrUnavailable means the ASR backend is not configured (TELESRV_ASR_URL is empty); the caller maps it to TRANSCRIPTION_FAILED.
+	// ErrUnavailable means no ASR backend is configured (neither TELESRV_ASR_URL nor
+	// TELESRV_ASR_BASE_URL); the caller maps it to TRANSCRIPTION_FAILED.
 	ErrUnavailable = errors.New("transcription backend is not configured")
 	// ErrDocument means the voice document is unreadable or over the size limit and cannot be sent to ASR.
 	ErrDocument = errors.New("voice document is not available for transcription")
@@ -54,9 +55,15 @@ type jobRequest struct {
 }
 
 type Service struct {
-	store     store.TranscriptionStore
-	files     FileSource
+	store store.TranscriptionStore
+	files FileSource
+	// kind selects the ASR wire protocol: KindLocal posts to {url}/inference,
+	// KindOpenAI posts to {baseURL}/audio/transcriptions with apiKey/model.
+	kind      string
 	url       string
+	baseURL   string
+	apiKey    string
+	model     string
 	client    *http.Client
 	log       *zap.Logger
 	requestMu sync.Mutex
@@ -70,6 +77,30 @@ type Service struct {
 	fileCompleted func(ctx context.Context, userID int64, transcriptionID int64, text string)
 }
 
+const (
+	// KindLocal posts the audio to a whisper-server style {URL}/inference endpoint
+	// (for example gramsrv-asr with faster-whisper), which answers {"text"}.
+	KindLocal = "local"
+	// KindOpenAI posts the audio to an OpenAI compatible
+	// {BaseURL}/audio/transcriptions endpoint (Groq, a self-hosted new-api gateway,
+	// ...) with the transcription model in Model and answers {"text"}.
+	KindOpenAI = "openai"
+)
+
+// Backend describes where transcription audio is sent. Kind is KindLocal or
+// KindOpenAI; an empty Kind is resolved automatically: a configured BaseURL or
+// APIKey selects KindOpenAI, otherwise a non-empty URL selects KindLocal. Any
+// other kind leaves speech-to-text unavailable rather than guessing a protocol.
+type Backend struct {
+	Kind    string
+	URL     string
+	BaseURL string
+	APIKey  string
+	Model   string
+}
+
+// NewService builds the local (whisper-server style) backend service: it posts the
+// voice document to {url}/inference and expects {"text"} back.
 func NewService(
 	st store.TranscriptionStore,
 	files FileSource,
@@ -77,13 +108,85 @@ func NewService(
 	timeout time.Duration,
 	log *zap.Logger,
 ) *Service {
-	return &Service{
+	return NewBackendService(st, files, Backend{Kind: KindLocal, URL: url}, timeout, log)
+}
+
+// NewBackendService builds the transcription service for an explicit ASR backend, so
+// a local whisper-server and an OpenAI compatible remote endpoint (Groq, a
+// self-hosted new-api gateway, ...) share one wire into the rpc layer. The protocol
+// exposed to rpc does not change: audio in, {"text"} out, so messages.transcribeAudio
+// and the bot side keep working without knowing which backend answers.
+func NewBackendService(
+	st store.TranscriptionStore,
+	files FileSource,
+	backend Backend,
+	timeout time.Duration,
+	log *zap.Logger,
+) *Service {
+	svc := &Service{
 		store:    st,
 		files:    files,
-		url:      strings.TrimRight(strings.TrimSpace(url), "/"),
+		kind:     normalizeBackendKind(backend),
+		url:      trimBaseURL(backend.URL),
+		baseURL:  trimBaseURL(backend.BaseURL),
+		apiKey:   strings.TrimSpace(backend.APIKey),
+		model:    strings.TrimSpace(backend.Model),
 		client:   &http.Client{Timeout: timeout},
 		log:      log,
 		inflight: map[int64][]jobRequest{},
+	}
+	if svc.kind != KindLocal && svc.kind != KindOpenAI && svc.log != nil {
+		svc.log.Warn("unknown ASR backend kind; speech-to-text stays unavailable",
+			zap.String("kind", svc.kind))
+	}
+	return svc
+}
+
+// normalizeBackendKind folds the configured kind (and its aliases) to KindLocal or
+// KindOpenAI, auto-detects an empty kind from the configured values, and returns any
+// unrecognized value unchanged so endpoint() reports the backend as unconfigured.
+func normalizeBackendKind(backend Backend) string {
+	switch kind := strings.ToLower(strings.TrimSpace(backend.Kind)); kind {
+	case "", "auto":
+		if trimBaseURL(backend.BaseURL) != "" || strings.TrimSpace(backend.APIKey) != "" {
+			return KindOpenAI
+		}
+		if trimBaseURL(backend.URL) != "" {
+			return KindLocal
+		}
+		return ""
+	case KindLocal, "whisper", "whisper-server", "whisper_server", "faster-whisper", "faster_whisper":
+		return KindLocal
+	case KindOpenAI, "openai-compatible", "openai_compatible", "compat", "groq", "remote", "gateway":
+		return KindOpenAI
+	default:
+		return kind
+	}
+}
+
+// trimBaseURL normalizes a configured backend base URL (no surrounding space, no
+// trailing slash) so endpoint building stays a plain concatenation.
+func trimBaseURL(raw string) string {
+	return strings.TrimRight(strings.TrimSpace(raw), "/")
+}
+
+// endpoint returns the request URL of the configured backend, or "" when no usable
+// backend is configured; transcribe maps that to ErrUnavailable and the rpc layer
+// reports TRANSCRIPTION_FAILED.
+func (s *Service) endpoint() string {
+	switch s.kind {
+	case KindLocal:
+		if s.url == "" {
+			return ""
+		}
+		return s.url + "/inference"
+	case KindOpenAI:
+		if s.baseURL == "" {
+			return ""
+		}
+		return s.baseURL + "/audio/transcriptions"
+	default:
+		return ""
 	}
 }
 
@@ -130,7 +233,7 @@ func (s *Service) transcribe(
 	document domain.Document,
 	file bool,
 ) (domain.TranscriptionResult, error) {
-	if s == nil || s.url == "" {
+	if s == nil || s.endpoint() == "" {
 		return domain.TranscriptionResult{}, ErrUnavailable
 	}
 	s.requestMu.Lock()
@@ -282,6 +385,9 @@ func (s *Service) run(parent context.Context, document domain.Document, job jobR
 
 }
 
+// transcribeDocument streams the stored voice document to the configured ASR backend
+// and returns its text. Every backend answers {"text"} so the caller and the rpc layer
+// stay backend agnostic.
 func (s *Service) transcribeDocument(ctx context.Context, documentID int64) (string, error) {
 	chunk, found, err := s.files.GetFile(ctx, domain.FileDownloadRequest{
 		LocationKey: fmt.Sprintf("doc:%d", documentID),
@@ -303,14 +409,30 @@ func (s *Service) transcribeDocument(ctx context.Context, documentID int64) (str
 	if _, err := part.Write(chunk.Bytes); err != nil {
 		return "", err
 	}
+	if s.kind == KindOpenAI {
+		// The OpenAI audio API takes the model as a form field (a local
+		// whisper-server backend infers it from its own configuration) and
+		// response_format=json keeps the answer in the {"text"} shape below.
+		if s.model != "" {
+			if err := writer.WriteField("model", s.model); err != nil {
+				return "", err
+			}
+		}
+		if err := writer.WriteField("response_format", "json"); err != nil {
+			return "", err
+		}
+	}
 	if err := writer.Close(); err != nil {
 		return "", err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.url+"/inference", &body)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.endpoint(), &body)
 	if err != nil {
 		return "", err
 	}
 	req.Header.Set("Content-Type", writer.FormDataContentType())
+	if s.kind == KindOpenAI && s.apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+s.apiKey)
+	}
 	resp, err := s.client.Do(req)
 	if err != nil {
 		return "", err
